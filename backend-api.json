@@ -1233,6 +1233,66 @@
       }
     },
     {
+      "name": "AI calendar references resolve to the snapshot they came with",
+      "method": "agent.jobStart",
+      "params": {
+        "payload": {
+          "messageId": "synthetic",
+          "accountId": "owner",
+          "prompt": "Move my dentist",
+          "calendar": {
+            "calendars": [
+              {
+                "ref": "c1",
+                "name": "Work",
+                "writable": true
+              }
+            ],
+            "events": [
+              {
+                "ref": "e1",
+                "calendar": "c1",
+                "title": "Dentist",
+                "start": "2026-12-04T15:00:00+01:00",
+                "writable": true
+              }
+            ]
+          },
+          "calendarRefs": {
+            "c1": {
+              "sourceId": "google:work"
+            }
+          }
+        }
+      },
+      "errorCode": -32000,
+      "equals": {
+        "message": "agent_invalid_calendar"
+      }
+    },
+    {
+      "name": "AI calendar refreshes belong to follow-ups",
+      "method": "agent.jobStart",
+      "params": {
+        "payload": {
+          "messageId": "synthetic",
+          "accountId": "owner",
+          "prompt": "Move my dentist",
+          "calendarUpdate": {
+            "calendar": {
+              "calendars": [],
+              "events": []
+            },
+            "calendarRefs": {}
+          }
+        }
+      },
+      "errorCode": -32000,
+      "equals": {
+        "message": "agent_continuation_override"
+      }
+    },
+    {
       "name": "AI conversations expose paged listings without deleting older turns",
       "method": "agent.jobsList",
       "params": {
@@ -1610,7 +1670,9 @@
       "Calendar validation errors preserve safe context",
       "Calendar authentication errors preserve safe context",
       "CalDAV verification refuses a plain-http address before any request",
-      "CalDAV verification requires the password it is to check"
+      "CalDAV verification requires the password it is to check",
+      "AI calendar references resolve to the snapshot they came with",
+      "AI calendar refreshes belong to follow-ups"
     ]
   }
 }

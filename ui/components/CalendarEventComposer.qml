@@ -400,8 +400,17 @@ Rectangle {
     var fields = prefill || {}
     // A form the owner is in the middle of is not replaced.
     if (opened && !pristine) return false
+    // A change to an existing event — a drag, or an AI proposal — opens the
+    // event as it is with the new times and whatever else the change names.
     if (fields.editingEvent) {
       beginReschedule(fields.editingEvent, Number(fields.startMs), Number(fields.endMs))
+      if (typeof fields.allDay === "boolean" && fields.allDay !== allDay) {
+        allDay = fields.allDay
+        endDateField.text = localDate(new Date(allDay ? Number(fields.endMs) - 1 : Number(fields.endMs)))
+      }
+      if (fields.title !== undefined) titleField.text = String(fields.title)
+      if (fields.location !== undefined) locationField.text = String(fields.location)
+      if (fields.description !== undefined) notesField.text = String(fields.description)
       return true
     }
     beginAt(Number(fields.startMs) || 0)
@@ -419,6 +428,8 @@ Rectangle {
     // one: under the merged view that is not always the open account.
     var owner = calendarOf(String(fields.accountId || ""))
     if (owner !== "") selectedSourceId = owner
+    // A calendar the proposal names wins, when the composer can write to it.
+    if (fields.sourceId && writableCalendar(String(fields.sourceId))) selectedSourceId = String(fields.sourceId)
     return true
   }
 
@@ -433,6 +444,15 @@ Rectangle {
       if (groups[i].calendars && groups[i].calendars.length) return String(groups[i].calendars[0].id)
     }
     return ""
+  }
+
+  function writableCalendar(sourceId) {
+    var groups = controller ? controller.writableSourceGroups : []
+    for (var i = 0; i < (groups || []).length; i++) {
+      for (var c = 0; c < groups[i].calendars.length; c++)
+        if (String(groups[i].calendars[c].id) === sourceId) return true
+    }
+    return false
   }
 
   function close() {

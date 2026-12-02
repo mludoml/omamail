@@ -870,6 +870,90 @@ Column {
     }
   }
 
+  // The calendar beside every ask, and changes the AI may propose to it. Off
+  // until it is turned on, because the events leave the window for the
+  // selected AI; a proposal still opens the editor before anything is saved.
+  Rectangle {
+    id: agentCalendarRow
+    objectName: "settings-agent-calendar"
+    readonly property var context: root.service ? root.service.agentContext : null
+    visible: !!root.service && root.service.hasAgent !== false
+    width: parent.width
+    implicitHeight: Math.max(agentCalendarText.implicitHeight, agentCalendarSwitch.implicitHeight)
+      + Style.space(16)
+    radius: Style.cornerRadius
+    color: Style.normalFillFor(root.textColor, root.accentColor)
+
+    Column {
+      id: agentCalendarText
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(12)
+      anchors.right: agentCalendarState.left
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+
+      Text {
+        width: parent.width
+        text: "Let AI see and change your calendar"
+        color: root.textColor
+        font.family: root.panelFontFamily
+        font.pixelSize: Style.font.bodySmall
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        width: parent.width
+        text: "Every AI request carries the events of the calendars shown in the calendar view, "
+          + "from a week ago to two months ahead, which spends tokens. The AI can propose adding, "
+          + "changing or deleting events; each opens the event editor or a delete confirmation first."
+        color: root.dimColor
+        font.family: root.panelFontFamily
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+      }
+
+      // Availability follows the connected backend's API, not release labels.
+      Text {
+        objectName: "agentCalendarNeedsUpdate"
+        width: parent.width
+        visible: !!agentCalendarRow.context && agentCalendarRow.context.calendarCapable !== true
+        text: "Install or update the backend to use this feature."
+        color: root.accentColor
+        font.family: root.panelFontFamily
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+      }
+    }
+
+    Text {
+      id: agentCalendarState
+      anchors.right: agentCalendarSwitch.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      text: agentCalendarSwitch.checked ? "On" : "Off"
+      color: root.dimColor
+      font.family: root.panelFontFamily
+      font.pixelSize: Style.font.caption
+    }
+
+    ToggleSwitch {
+      id: agentCalendarSwitch
+      objectName: "agentCalendarSwitch"
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      checked: !!agentCalendarRow.context && agentCalendarRow.context.calendarEnabled === true
+      enabled: !!agentCalendarRow.context && agentCalendarRow.context.calendarCapable === true
+      opacity: enabled ? 1 : 0.5
+      foreground: root.textColor
+      accent: root.accentColor
+      onToggled: if (agentCalendarRow.context) agentCalendarRow.context.setCalendarEnabled(!agentCalendarRow.context.calendarEnabled)
+    }
+  }
+
   // -------------------------------------------------------- notifications
 
   Text {

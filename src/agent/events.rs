@@ -219,7 +219,7 @@ fn last_json_array(text: &str) -> Vec<Value> {
 // An ISO date or date-time as (epoch milliseconds, was a whole day). A bare
 // day is midnight in this machine's zone; a time with no offset is read in
 // it too; and a time on an all-day event is only its day.
-fn parse_when(value: Option<&Value>, all_day: bool) -> Option<(i64, bool)> {
+pub(super) fn parse_when(value: Option<&Value>, all_day: bool) -> Option<(i64, bool)> {
     let text = clean(value, false, 64);
     if text.is_empty() {
         return None;
@@ -269,7 +269,7 @@ fn local_midnight_ms(day: NaiveDate) -> i64 {
         .map_or(0, |at| at.timestamp_millis())
 }
 
-fn next_local_midnight_ms(start_ms: i64) -> i64 {
+pub(super) fn next_local_midnight_ms(start_ms: i64) -> i64 {
     let day = Local
         .timestamp_millis_opt(start_ms)
         .single()

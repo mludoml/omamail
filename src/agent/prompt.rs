@@ -18,7 +18,7 @@ pub(super) fn turn(
             if attachment_metadata(context) != attachment_metadata(previous) {
                 turn["attachmentMetadata"] = attachment_metadata(context);
             }
-            for key in ["draft", "message", "messages", "threadContext"] {
+            for key in ["draft", "message", "messages", "threadContext", "calendar"] {
                 if context.get(key) != previous.get(key) {
                     if let Some(value) = context.get(key) {
                         turn[key] = value.clone();
@@ -45,6 +45,7 @@ pub(super) fn turn(
                 "messages",
                 "threadMessages",
                 "threadContext",
+                "calendar",
             ] {
                 if let Some(value) = context.get(key) {
                     turn[key] = value.clone();
@@ -56,7 +57,13 @@ pub(super) fn turn(
     }
     let mut supplied = context.clone();
     if let Some(object) = supplied.as_object_mut() {
-        for key in ["parent", "draftFingerprint", "draftKey", "envelope"] {
+        for key in [
+            "parent",
+            "draftFingerprint",
+            "draftKey",
+            "envelope",
+            "calendarRefs",
+        ] {
             object.remove(key);
         }
     }
@@ -126,5 +133,27 @@ mod tests {
         assert_eq!(supplied["message"], "mail");
         assert!(supplied.get("parent").is_none());
         assert!(supplied.get("draftKey").is_none());
+    }
+
+    #[test]
+    fn the_model_sees_the_calendar_but_never_its_provider_identities() {
+        let calendar =
+            json!({"calendars":[{"ref":"c1","name":"Work","writable":true}],"events":[]});
+        let context = json!({"prompt":"Move my dentist", "message":"mail", "calendar":calendar,
+            "calendarRefs":{"c1":{"sourceId":"google:private-calendar-id"}}});
+        let supplied = turn(&context, None, &[], false);
+        assert_eq!(supplied["calendar"], calendar);
+        assert!(supplied.get("calendarRefs").is_none());
+        let mut later = context.clone();
+        later["prompt"] = json!("And the other one");
+        assert!(
+            turn(&later, Some(&context), &[], true)
+                .get("calendar")
+                .is_none()
+        );
+        later["calendar"]["events"] = json!([{"ref":"e1","calendar":"c1","title":"Dentist","start":"2026-12-04","writable":true}]);
+        let followup = turn(&later, Some(&context), &[], true);
+        assert_eq!(followup["calendar"], later["calendar"]);
+        assert!(followup.get("calendarRefs").is_none());
     }
 }

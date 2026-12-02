@@ -55,6 +55,27 @@ Item {
     function answerAgent(id, prompt, fields) { parentId=id; requestedDraft=fields || null; calls++; if (!accept) return false; agentStarting=true;return true }
     function askAgentMany(ids, prompt, account) { return askAgent(ids[0],prompt,account) }
     function askAgentDraft(fields, prompt) { return askAgent("",prompt,fields.accountId) }
+    property var calendarController: calendarStub
+    property var agentContext: QtObject { property bool calendarCapable: true }
+  }
+  QtObject {
+    id: calendarStub
+    signal composeRequested(var prefill)
+    signal deleteConfirmationRequested(string sourceId, var event)
+    signal eventCreated(bool ok, string error)
+    signal eventUpdated(bool ok, string error)
+    signal eventDeleted(bool ok, string error)
+    signal composeEnded()
+    property bool composerHeld: false
+    property bool eventWriting: false
+    property bool creatingEvent: false
+    property var writableSourceGroups: [{id:"account:a",calendars:[{id:"google:work"}]}]
+    property var reads: []
+    property var prefills: []
+    property var deletes: []
+    function agentEvent(sourceId, key, startMs, callback) { reads=reads.concat([{sourceId:sourceId,key:key,startMs:startMs,callback:callback}]) }
+    onComposeRequested: function(prefill) { prefills=prefills.concat([prefill]) }
+    onDeleteConfirmationRequested: function(sourceId, event) { deletes=deletes.concat([{sourceId:sourceId,event:event}]) }
   }
   QtObject {
     id: deliveryQueue
@@ -108,6 +129,8 @@ Item {
       service.agentShownProposals=[];service.sentEnvelope=null;popup.sentProposals=({})
       popup.ignoredJobId="";popup.submittedPrompt="";popup.viewedJobId="";popup.viewedConversationId="";popup.historyMode=false
       draft.fields={accountId:service.activeAccountId,draftKey:"d1",body:"Original",subject:"Plan"}
+      calendarStub.reads=[];calendarStub.prefills=[];calendarStub.deletes=[];calendarStub.composerHeld=false
+      popup.calendarReading="";popup.calendarPending="";popup.calendarDone=({});popup.localError=""
     }
     function test_proposal_send_uses_displayed_snapshot_and_cannot_double_send() {
       service.jobs=[{id:"chat",messageId:"m1",accountId:service.activeAccountId,state:"done",canContinue:true}]
@@ -159,6 +182,71 @@ Item {
       compare(popup.useProposal(proposal,true),false)
       compare(popup.useProposal(proposal,false),false)
       compare(service.sentEnvelope,null)
+    }
+    function calendarProposal(id, action, changes) {
+      return {id:id,jobId:"chat",accountId:service.activeAccountId,messageId:"m1",draftKey:"",type:"calendar",
+        action:action,sourceId:action==="create"?"":"google:work",eventKey:action==="create"?"":"google:work\nabc",
+        eventStartMs:action==="create"?0:1796392800000,eventTitle:action==="create"?"":"Dentist",changes:changes,
+        reason:"You asked for it",applicable:true}
+    }
+    function test_calendar_proposals_open_review_on_the_event_as_it_is_now() {
+      service.jobs=[{id:"chat",messageId:"m1",accountId:service.activeAccountId,state:"done",canContinue:true}]
+      popup.openCenteredFor("m1","Mail")
+      var hour=3600000, start=1796392800000
+      var created=calendarProposal("c-0","create",{title:"Call",startMs:start,endMs:start+hour,allDay:false})
+      created.sourceId="google:work"
+      var moved=calendarProposal("c-1","update",{startMs:start+2*hour,allDay:false})
+      var removed=calendarProposal("c-2","delete",{})
+      service.agentShownProposals=[created,moved,removed]
+      verify(waitForRendering(popup))
+      verify(findChild(popup,"agent-calendar-proposal")!==null)
+      compare(findChild(popup,"agent-calendar-review").text,"Review in calendar...")
+      // A new event opens the editor filled in; only a save marks it done.
+      verify(popup.useCalendarProposal(created))
+      compare(calendarStub.prefills.length,1)
+      compare(calendarStub.prefills[0].title,"Call")
+      compare(calendarStub.prefills[0].sourceId,"google:work")
+      calendarStub.eventCreated(true,"")
+      verify(popup.calendarDone["c-0"])
+      // A change reads the event again by the identity Rust resolved, then
+      // opens it with the proposed start and its own length.
+      verify(popup.useCalendarProposal(moved))
+      compare(calendarStub.reads.length,1)
+      compare(calendarStub.reads[0].sourceId,"google:work")
+      compare(calendarStub.reads[0].key,"google:work\nabc")
+      compare(calendarStub.reads[0].startMs,start)
+      var fresh={sourceId:"google:work",googleId:"abc",etag:"\"2\"",summary:"Dentist",start:{ms:start,allDay:false},end:{ms:start+hour,allDay:false}}
+      calendarStub.reads[0].callback(fresh,"")
+      compare(calendarStub.prefills.length,2)
+      compare(calendarStub.prefills[1].editingEvent.etag,"\"2\"")
+      compare(calendarStub.prefills[1].startMs,start+2*hour)
+      compare(calendarStub.prefills[1].endMs,start+3*hour)
+      calendarStub.composeEnded()
+      wait(0)
+      compare(popup.calendarPending,"")
+      verify(!popup.calendarDone["c-1"],"closing the editor without saving changes nothing")
+      // A delete asks the window's confirmation; it never deletes by itself.
+      verify(popup.useCalendarProposal(removed))
+      calendarStub.reads[1].callback(fresh,"")
+      compare(calendarStub.deletes.length,1)
+      compare(calendarStub.deletes[0].sourceId,"google:work")
+      compare(calendarStub.prefills.length,2)
+    }
+    function test_calendar_proposal_for_a_changed_event_says_so_and_opens_nothing() {
+      service.jobs=[{id:"chat",messageId:"m1",accountId:service.activeAccountId,state:"done",canContinue:true}]
+      popup.openCenteredFor("m1","Mail")
+      var removed=calendarProposal("c-2","delete",{})
+      verify(popup.useCalendarProposal(removed))
+      calendarStub.reads[0].callback(null,"This event changed or is gone since the AI saw it. Ask again.")
+      compare(popup.errorText,"This event changed or is gone since the AI saw it. Ask again.")
+      compare(calendarStub.deletes.length,0)
+      calendarStub.composerHeld=true
+      compare(popup.useCalendarProposal(calendarProposal("c-0","create",{title:"Call",startMs:1,endMs:2,allDay:false})),false)
+      calendarStub.composerHeld=false
+      var incomplete=calendarProposal("c-3","create",{title:"Call",startMs:1,endMs:2,allDay:false})
+      incomplete.applicable=false
+      compare(popup.useCalendarProposal(incomplete),false)
+      compare(calendarStub.prefills.length,0)
     }
     function test_second_reply_draft_does_not_inherit_first_draft_chat() {
       popup.composer=draft

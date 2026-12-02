@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC
 import qs.Commons
 import qs.Ui
 import "../agent/Agent.js" as Agent
+import "../agent/AgentCalendar.js" as AgentCalendar
 import "../agent" as AI
 import "../agent/ChatText.js" as ChatText
 
@@ -54,6 +55,62 @@ FocusScope {
     if (composer) return composer.applyProposal(envelope)
     else applyProposalRequested(envelope, job ? String(job.id) : "")
     return true
+  }
+  // A calendar proposal opens the event editor — or, for a delete, the
+  // window's confirmation — on the event as it is now. Nothing is written
+  // until the owner saves or confirms there; the card then says it was.
+  property string calendarReading: ""
+  property string calendarPending: ""
+  property var calendarDone: ({})
+  readonly property var calendarController: service ? service.calendarController : null
+  function useCalendarProposal(proposal) {
+    var controller = calendarController
+    if (!controller || !proposal || !proposal.applicable || calendarReading !== "") return false
+    if (controller.composerHeld) { localError = "Finish the event you are editing first."; return false }
+    var id = String(proposal.id)
+    if (proposal.action === "create") {
+      if ((controller.writableSourceGroups || []).length === 0) {
+        localError = "No calendar to add it to: add one in the calendar's settings first."
+        return false
+      }
+      calendarPending = id
+      controller.composeRequested(AgentCalendar.prefill(proposal, null, proposal.accountId))
+      return true
+    }
+    calendarReading = id
+    localError = ""
+    controller.agentEvent(proposal.sourceId, proposal.eventKey, proposal.eventStartMs, function(event, error) {
+      if (!root || root.calendarReading !== id) return
+      root.calendarReading = ""
+      if (!event) { root.localError = error; return }
+      if (controller.composerHeld) { root.localError = "Finish the event you are editing first."; return }
+      root.calendarPending = id
+      if (proposal.action === "delete") controller.deleteConfirmationRequested(String(proposal.sourceId), event)
+      else controller.composeRequested(AgentCalendar.prefill(proposal, event, proposal.accountId))
+    })
+    return true
+  }
+  function finishCalendarProposal(ok) {
+    if (!ok || calendarPending === "") return
+    var done = Object.assign({}, calendarDone)
+    done[calendarPending] = true
+    calendarDone = done
+    calendarPending = ""
+  }
+  Connections {
+    target: root.calendarController
+    ignoreUnknownSignals: true
+    function onEventCreated(ok) { root.finishCalendarProposal(ok) }
+    function onEventUpdated(ok) { root.finishCalendarProposal(ok) }
+    function onEventDeleted(ok) { root.finishCalendarProposal(ok) }
+    // A composer closed without saving forgets the proposal; a save closes
+    // it too, so the forgetting waits for the save's own answer first.
+    function onComposeEnded() {
+      Qt.callLater(function() {
+        if (root && root.calendarController && !root.calendarController.eventWriting
+            && !root.calendarController.creatingEvent) root.calendarPending = ""
+      })
+    }
   }
   property string submittedPrompt: ""
   property string submittedInput: ""
@@ -489,7 +546,7 @@ FocusScope {
                 width: parent.width
                 active: entryRole === "proposal"
                 property var proposal: root.proposalFor(entryText)
-                sourceComponent: proposalTemplate
+                sourceComponent: AgentCalendar.isCalendarProposal(proposal) ? calendarProposalTemplate : proposalTemplate
               }
               Rectangle {
                 anchors.fill: parent
@@ -631,6 +688,91 @@ FocusScope {
                   color: root.dimColor
                   font.family: root.panelFontFamily
                   font.pixelSize: Style.font.caption
+                }
+              }
+            }
+          }
+          Component {
+            id: calendarProposalTemplate
+            Rectangle {
+              id: calendarCard
+              objectName: "agent-calendar-proposal"
+              readonly property var modelData: parent.proposal
+              readonly property string action: String(modelData.action || "")
+              readonly property bool done: !!root.calendarDone[modelData.id]
+              readonly property bool reading: root.calendarReading === String(modelData.id)
+              width: parent.width
+              height: calendarContent.implicitHeight + Style.space(24)
+              color: Style.normalFillFor(root.textColor, root.accentColor)
+              border.color: root.popupBorderColor
+              radius: Style.space(6)
+              Column {
+                id: calendarContent
+                x: Style.space(12); y: Style.space(12)
+                width: parent.width - Style.space(24)
+                spacing: Style.space(6)
+                Text {
+                  width: parent.width
+                  text: AgentCalendar.actionLabel(calendarCard.modelData)
+                  textFormat: Text.PlainText
+                  color: root.dimColor
+                  font.family: root.panelFontFamily
+                  font.pixelSize: Style.font.caption
+                }
+                Text {
+                  objectName: "agent-calendar-title"
+                  width: parent.width
+                  text: AgentCalendar.proposalTitle(calendarCard.modelData)
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  color: root.textColor
+                  font.family: root.panelFontFamily
+                  font.bold: true
+                }
+                Text {
+                  objectName: "agent-calendar-when"
+                  width: parent.width
+                  visible: text !== ""
+                  text: AgentCalendar.proposalWhen(calendarCard.modelData, Date.now())
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  color: root.textColor
+                  font.family: root.panelFontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Text {
+                  width: parent.width
+                  visible: text !== ""
+                  text: AgentCalendar.proposalDetails(calendarCard.modelData)
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 6
+                  elide: Text.ElideRight
+                  color: root.textColor
+                  font.family: root.panelFontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Text {
+                  width: parent.width
+                  visible: String(calendarCard.modelData.reason || "") !== ""
+                  text: String(calendarCard.modelData.reason || "")
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  color: root.dimColor
+                  font.family: root.panelFontFamily
+                  font.pixelSize: Style.font.caption
+                }
+                Button {
+                  objectName: "agent-calendar-review"
+                  text: calendarCard.done
+                    ? (calendarCard.action === "delete" ? "Deleted" : "Saved to calendar")
+                    : calendarCard.reading ? "Reading the calendar..."
+                    : calendarCard.action === "delete" ? "Delete..." : "Review in calendar..."
+                  foreground: root.textColor; accent: root.accentColor
+                  fontFamily: root.panelFontFamily; bordered: true
+                  enabled: !!calendarCard.modelData.applicable && !calendarCard.done && root.calendarReading === ""
+                    && !!root.service && !!root.service.agentContext && root.service.agentContext.calendarCapable === true
+                  onClicked: root.useCalendarProposal(calendarCard.modelData)
                 }
               }
             }

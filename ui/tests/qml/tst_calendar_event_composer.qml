@@ -443,6 +443,32 @@ Item {
       compare(eventController.createCalls, 1)
     }
 
+    // An AI change opens the event as it is, with only the fields it names
+    // over it; a new event goes to the calendar it names. Neither writes.
+    function test_a_proposed_change_opens_the_event_with_only_its_fields_over_it() {
+      var start = new Date(2026, 8, 12, 19, 0).getTime()
+      var event = { googleId: "one", sourceId: "google:me@example.com", summary: "Existing", etag: "\"1\"",
+        location: "Old place", description: "Keep me", start: { ms: start }, end: { ms: start + 3600000 } }
+      eventController.composeRequested({ editingEvent: event, startMs: start + 7200000,
+        endMs: start + 10800000, allDay: false, title: "Moved" })
+      compare(composer.editing, true)
+      compare(composer.titleText(), "Moved")
+      compare(composer.whenText(), "2026-09-12 21:00 22:00")
+      compare(composer.locationText(), "Old place")
+      compare(composer.notesText(), "Keep me")
+      compare(eventController.updateCalls, 0, "nothing is written until the owner says so")
+      composer.submit()
+      compare(eventController.updateCalls, 1)
+      compare(eventController.createdFields.title, "Moved")
+      eventController.eventWriting = false
+      eventController.eventUpdated(true, "")
+      composer.close()
+      eventController.composeRequested({ title: "Call", startMs: start, endMs: start + 3600000,
+        allDay: false, location: "", description: "", sourceId: "caldav:bob-home" })
+      composer.submit()
+      compare(eventController.createdFields.destinationSourceId, "caldav:bob-home")
+    }
+
     // A form the owner is in the middle of is not replaced by a suggestion;
     // an empty one is. The suggestion's own mailbox chooses the calendar.
     function test_a_suggestion_does_not_clobber_a_form_in_use() {

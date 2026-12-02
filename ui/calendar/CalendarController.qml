@@ -179,6 +179,10 @@ Item {
   signal composeEnded()
   signal eventUpdated(bool ok, string error)
   signal eventDeleted(bool ok, string error)
+  // Somebody wants the owner asked whether to delete this event — an AI
+  // proposal, say. The window's confirmation listens; nothing is deleted
+  // until the owner answers it.
+  signal deleteConfirmationRequested(string sourceId, var event)
 
   readonly property string configPath: {
     return service && typeof service.configPath === "function"
@@ -1113,25 +1117,67 @@ Item {
   function startPasswordLookup() { startNativeList() }
 
   function startNativeList() {
-    var fields = { start: new Date(rangeStart).toISOString(), end: new Date(rangeEnd).toISOString() }
-    if (activeSource.kind === "caldav" || activeSource.kind === "icloud")
-      fields.body = Calendar.caldavReport(rangeStart, rangeEnd)
-    nativeRequest(activeSource, "list", fields, function(result, error) {
+    listSource(activeSource, rangeStart, rangeEnd, function(values, error) {
       if (error) { root.failSource(error); return }
-      var body = String(result && result.body || "")
-      var values = []
-      if (root.activeSource.kind === "caldav" || root.activeSource.kind === "icloud")
-        values = Calendar.eventsFromCaldav(body, root.activeSource.id, root.rangeStart, root.rangeEnd)
-      else {
-        var payload = null
-        try { payload = JSON.parse(body) } catch (e) {}
-        if (!payload) { root.failSource("The calendar returned an unreadable response"); return }
-        values = root.activeSource.kind === "google"
-          ? Calendar.eventsFromGoogle(payload, root.activeSource.id)
-          : Calendar.eventsFromGraph(payload, root.activeSource.id)
-      }
       root.replaceActiveSourceEvents(values)
       root.processNext()
+    })
+  }
+
+  // One calendar's events between two moments, parsed, or the reason not.
+  function listSource(source, startMs, endMs, callback) {
+    var fields = { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() }
+    var caldav = source.kind === "caldav" || source.kind === "icloud"
+    if (caldav) fields.body = Calendar.caldavReport(startMs, endMs)
+    nativeRequest(source, "list", fields, function(result, error) {
+      if (error) { callback(null, error); return }
+      var body = String(result && result.body || "")
+      if (caldav) { callback(Calendar.eventsFromCaldav(body, source.id, startMs, endMs), ""); return }
+      var payload = null
+      try { payload = JSON.parse(body) } catch (e) {}
+      if (!payload) { callback(null, "The calendar returned an unreadable response"); return }
+      callback(source.kind === "google" ? Calendar.eventsFromGoogle(payload, source.id)
+        : Calendar.eventsFromGraph(payload, source.id), "")
+    })
+  }
+
+  // Every calendar the view shows, read once for an ask to the AI: beside the
+  // view's own refresh, never touching what it draws or caches. Each calendar
+  // answers or fails on its own, and the callback runs once with the calendars
+  // asked, their events and the names of those that failed. False when there
+  // is no calendar to read.
+  function agentSnapshot(startMs, endMs, callback) {
+    var sources = contextSources.sources.filter(function(source) { return root.sourceIncluded(source) })
+    if (sources.length === 0) return false
+    var events = []
+    var failed = []
+    var waiting = sources.length
+    function settle() { if (--waiting === 0) callback(sources, events, failed) }
+    function failure(source) { failed.push(Sources.errorLabel(source, service ? service.accountSummaries : [])) }
+    sources.forEach(function(source) {
+      if (["google", "microsoft", "caldav", "icloud"].indexOf(source.kind) < 0) { failure(source); settle(); return }
+      root.listSource(source, startMs, endMs, function(values, error) {
+        if (error) failure(source)
+        else events = events.concat(values)
+        settle()
+      })
+    })
+    return true
+  }
+
+  // The event an AI proposal names, read fresh from its calendar around the
+  // start it had when the AI saw it: an edit or a delete needs its current
+  // revision, and an event changed or gone since is said, not guessed at.
+  function agentEvent(sourceId, key, startMs, callback) {
+    var source = findSource(sourceId)
+    if (!source) { callback(null, "That calendar is no longer shown here"); return }
+    var day = 86400000
+    listSource(source, Number(startMs) - 2 * day, Number(startMs) + 2 * day, function(values, error) {
+      if (error) { callback(null, error); return }
+      for (var i = 0; i < values.length; i++) {
+        if (Calendar.eventKey(values[i]) === String(key)) { callback(values[i], ""); return }
+      }
+      callback(null, "This event changed or is gone since the AI saw it. Ask again.")
     })
   }
 

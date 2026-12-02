@@ -141,6 +141,7 @@ test-js:
 	node tests/test_gmail_backend.js
 	node ui/tests/test_agent.js
 	node ui/tests/test_agent_options.js
+	node ui/tests/test_agent_calendar.js
 	node ui/tests/test_chat_text.js
 	node ui/tests/test_signature.js
 	node ui/tests/test_outbox.js

@@ -108,10 +108,25 @@ pub fn validate_payload(value: &Value) -> Result<Value> {
     }
     if o.contains_key("parent")
         && (!o.contains_key("prompt")
-            || o.keys()
-                .any(|k| !["parent", "prompt", "draftUpdate", "mailUpdate"].contains(&k.as_str())))
+            || o.keys().any(|k| {
+                ![
+                    "parent",
+                    "prompt",
+                    "draftUpdate",
+                    "mailUpdate",
+                    "calendarUpdate",
+                ]
+                .contains(&k.as_str())
+            }))
     {
         return Err("agent_continuation_override");
+    }
+    // The owner's calendar rides with an ask as a snapshot and the identities
+    // behind its references, always together; a look for events carries none.
+    if o.contains_key("calendar") != o.contains_key("calendarRefs")
+        || (o.contains_key("calendar") && o.contains_key("events"))
+    {
+        return Err("agent_invalid_calendar");
     }
     for (k, v) in o {
         match k.as_str() {
@@ -121,6 +136,14 @@ pub fn validate_payload(value: &Value) -> Result<Value> {
                 }
                 validate_mail_update(v)?;
             }
+            "calendarUpdate" => {
+                if !o.contains_key("parent") {
+                    return Err("agent_continuation_override");
+                }
+                super::calendar::validate_update(v)?;
+            }
+            "calendar" => super::calendar::validate(v, &value["calendarRefs"])?,
+            "calendarRefs" => {}
             "draftUpdate" => {
                 if !o.contains_key("parent") {
                     return Err("agent_invalid_draft");
@@ -202,10 +225,17 @@ pub fn validate_payload(value: &Value) -> Result<Value> {
 }
 fn draft_payload(value: &Value) -> Result<Value> {
     let object = value.as_object().ok_or("agent_invalid_draft")?;
-    if object
-        .keys()
-        .any(|k| !["draftFields", "ask", "account", "accountId"].contains(&k.as_str()))
-    {
+    if object.keys().any(|k| {
+        ![
+            "draftFields",
+            "ask",
+            "account",
+            "accountId",
+            "calendar",
+            "calendarRefs",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err("agent_invalid_draft");
     }
     let fields = value["draftFields"]
@@ -231,6 +261,11 @@ fn draft_payload(value: &Value) -> Result<Value> {
     )?;
     if let Some(envelope) = fields.get("envelope") {
         payload["envelope"] = envelope.clone();
+    }
+    for key in ["calendar", "calendarRefs"] {
+        if let Some(value) = object.get(key) {
+            payload[key] = value.clone();
+        }
     }
     validate_payload(&payload)
 }
@@ -664,6 +699,12 @@ fn new_job(context: Value, mut provider: Provider, mut model: String) -> Result<
                 previous["envelope"] = envelope.clone();
             }
             previous["draftFingerprint"] = draft_fingerprint(&previous["draft"])?.into();
+        }
+        // A follow-up sees the calendar as it is now: an event the owner
+        // saved since the last turn has a new reference, an old one may be gone.
+        if let Some(update) = context.get("calendarUpdate") {
+            previous["calendar"] = update["calendar"].clone();
+            previous["calendarRefs"] = update["calendarRefs"].clone();
         }
         previous["parent"] = json!(parent);
         previous["prompt"] = context["prompt"].clone();
@@ -1430,6 +1471,29 @@ mod tests {
             json!({"accountId":"a","messageId":"1","prompt":"p","draft":{"body":"b"},"events":true}),
             json!({"parent":"a".repeat(32),"prompt":"next","events":true}),
         ] {
+            assert!(validate_payload(&bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn a_calendar_rides_with_an_ask_and_its_refs_never_alone() {
+        let calendar = json!({"calendars":[{"ref":"c1","name":"Work","writable":true}],
+            "events":[{"ref":"e1","calendar":"c1","title":"Dentist","start":"2026-12-04T15:00:00+01:00","writable":true}]});
+        let refs = json!({"c1":{"sourceId":"google:work"},"e1":{"sourceId":"google:work","key":"google:work\nabc","startMs":1}});
+        let ask = json!({"accountId":"a","messageId":"1","prompt":"Move it","message":"m","calendar":calendar,"calendarRefs":refs});
+        assert!(validate_payload(&ask).is_ok());
+        let update = json!({"parent":"a".repeat(32),"prompt":"next","calendarUpdate":{"calendar":calendar,"calendarRefs":refs}});
+        assert!(validate_payload(&update).is_ok());
+        let mut look = ask.clone();
+        look["events"] = json!(true);
+        let mut alone = ask.clone();
+        alone.as_object_mut().unwrap().remove("calendarRefs");
+        let mut stray = ask.clone();
+        stray["calendarRefs"]["e2"] = json!({"sourceId":"google:work","key":"x","startMs":1});
+        let mut outside = update.clone();
+        outside.as_object_mut().unwrap().remove("parent");
+        let mut routed = update.clone();
+        routed["calendarUpdate"]["accountId"] = json!("other");
+        for bad in [look, alone, stray, outside, routed] {
             assert!(validate_payload(&bad).is_err(), "{bad}");
         }
     }

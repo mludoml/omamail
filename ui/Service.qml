@@ -360,7 +360,7 @@ Item {
     if (Number(backend.apiVersion) >= 6 && job.messageId && (!Array.isArray(job.messageIds) || job.messageIds.length === 1)) {
       return agentContext.request(findAccount(job.accountId), [String(job.messageId)], answer, null, null, payload)
     }
-    if (!agentRunner.start(payload)) return false
+    if (!agentContext.startDirect(payload)) return false
     return true
   }
 
@@ -402,7 +402,7 @@ Item {
     if (!owner || !fields || !fields.draftKey || String(ask || "").trim() === "") return false
     agentContext.error = ""
     if (fields.replyMessageId) return agentContext.request(owner, [String(fields.replyMessageId)], ask, fields)
-    return agentRunner.start({ draftFields: fields, ask: ask, account: owner.accountEmail, accountId: owner.accountId })
+    return agentContext.startDirect({ draftFields: fields, ask: ask, account: owner.accountEmail, accountId: owner.accountId })
   }
 
   function cancelAgentJob(jobId) {

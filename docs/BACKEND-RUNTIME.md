@@ -108,6 +108,12 @@ The isolated provider launch preserves model/authentication configuration while 
 
 Proposal cards show their saved From, To and optional Cc, Bcc and Reply-To. If routing in the corresponding open composer changes, direct card sending is disabled and rechecked at dispatch. Use this version applies subject/body without replacing the edited recipients; the normal composer Send then reviews and sends the current routing.
 
+## AI calendar proposals (API 10)
+
+With Settings → AI → **Let AI see and change your calendar** on (off by default) and an API 10 backend, every ask carries a fresh snapshot of the calendars shown in the calendar view, from a week back to two months ahead (at most 400 events). The model reads calendars and events by short references (`c1`, `e1`) only; the provider identities behind them travel in `calendarRefs`, which the backend validates against the snapshot and never puts into the prompt. A follow-up sends `calendarUpdate`, replacing both. A calendar that fails to load is named under `incomplete` rather than delaying the ask.
+
+Only such a turn lists a second tool, `propose_calendar_change` (create, update or delete one event). The backend resolves its references against the turn's own snapshot, refuses unknown references and read-only calendars or events, parses times like event suggestions do, and records a content-only proposal with the resolved identity. The card's **Review in calendar...** reads the event again from its calendar by that identity and opens the event editor with the proposed fields; **Delete...** opens the normal delete confirmation. Nothing is written until the owner saves or confirms there, through the same controller path as a manual edit. An event changed or removed since the snapshot is reported, not guessed at.
+
 ## API 7 sender name for IMAP and Outlook
 
 An IMAP or Outlook account entry may carry a top-level `senderName`. `mail.send` uses it, trimmed, as the display name of the mailbox's own address in the From header; aliases keep their own names. An empty or missing value sends the bare address, as before. Starting at API 7 the UI offers the name as "Your name" in Settings → Mailboxes and on the IMAP and Outlook setup pages, and the composer names the From address with it. On an older backend the fields are hidden and the composer leaves the stored value unused, so composer and agent sends both carry the bare address rather than disagreeing.

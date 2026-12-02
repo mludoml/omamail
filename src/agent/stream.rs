@@ -80,6 +80,7 @@ pub(super) fn label(name: &Value) -> &'static str {
         "propose_draft" | "mcp__omamail__propose_draft" | "omamail_propose_draft" => {
             "Creating draft"
         }
+        name if name.ends_with("propose_calendar_change") => "Proposing a calendar change",
         "Bash" => "Running a command",
         "Read" => "Reading a file",
         "Write" => "Writing a file",

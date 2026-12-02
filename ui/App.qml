@@ -1296,6 +1296,11 @@ Item {
   function requestEventDelete(sourceId, event) {
     if (event && service) confirmDeleteDialog.openFor(service.calendarController.deleteRequest(sourceId, event))
   }
+  Connections {
+    target: root.service ? root.service.calendarController : null
+    ignoreUnknownSignals: true
+    function onDeleteConfirmationRequested(sourceId, event) { root.requestEventDelete(sourceId, event) }
+  }
 
   function confirmDelete(request) {
     if (!service) return

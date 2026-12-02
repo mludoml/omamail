@@ -1,4 +1,5 @@
 import QtQuick
+import "AgentCalendar.js" as AgentCalendar
 
 // The editor supplies selection snapshots; Rust reads and prepares the context.
 // Mail stays scoped to the captured account and launches no job until complete.
@@ -12,6 +13,24 @@ Item {
   property var handle: null
   property string requestId: ""
   property string accountId: ""
+  // The calendar beside an ask, and the proposals the AI may make to it, need
+  // API 10 regardless of when that API is released. Off until the owner turns
+  // it on: their events leave the window for the selected AI with every ask.
+  readonly property bool calendarCapable: !!service && !!service.backend && service.backend.ready === true
+    && Number(service.backend.apiVersion) >= 10
+  readonly property bool calendarEnabled: !!service && !!service.settings && service.settings.agentCalendar === true
+  function setCalendarEnabled(value) { service.persistSetting("agentCalendar", value === true) }
+
+  // The calendars shown in the calendar view, read fresh for one ask. False
+  // when there is nothing to read, so the ask goes ahead without one.
+  function calendarSnapshot(callback) {
+    var controller = service ? service.calendarController : null
+    if (!calendarEnabled || !calendarCapable || !controller) return false
+    var range = AgentCalendar.windowFor(Date.now())
+    return controller.agentSnapshot(range.startMs, range.endMs, function(sources, events, failed) {
+      callback(AgentCalendar.snapshot(sources, events, failed, range))
+    })
+  }
 
   function finishError(text) {
     serial++
@@ -91,12 +110,18 @@ Item {
         if (!owner || root.service.findAccount(capturedOwner) !== owner) {
           root.finishError("That mailbox is no longer set up."); return
         }
-        root.busy = false
-        root.deadlineStop()
         root.requestId = ""
         root.handle = null
-        var started = continuation || payload.draftFields ? root.runner.start(payload, false, selected) : root.runner.start(JSON.stringify(payload), false, selected)
-        if (!started) root.error = root.runner.lastError
+        root.withCalendar(payload, function(ready) {
+          if (token !== root.serial) return
+          if (!owner || root.service.findAccount(capturedOwner) !== owner) {
+            root.finishError("That mailbox is no longer set up."); return
+          }
+          root.busy = false
+          root.deadlineStop()
+          var started = continuation || ready.draftFields ? root.runner.start(ready, false, selected) : root.runner.start(JSON.stringify(ready), false, selected)
+          if (!started) root.error = root.runner.lastError
+        })
       }
       if (continuation) {
         var next = JSON.parse(JSON.stringify(continuation))
@@ -133,6 +158,41 @@ Item {
       } else launch(result.payload)
     })
     return true
+  }
+
+  // A start that needs no mail read first — a draft of its own, or a
+  // follow-up over several messages — still carries the calendar.
+  function startDirect(payload) {
+    if (busy || runner.starting) { error = "AI is still starting. Try again shortly."; return false }
+    error = ""
+    var token = ++serial
+    var selected = typeof runner.selection === "function" ? runner.selection() : null
+    var result = true
+    busy = true
+    deadline.restart()
+    withCalendar(payload, function(ready) {
+      if (token !== root.serial) return
+      root.busy = false
+      root.deadlineStop()
+      result = root.runner.start(ready, false, selected)
+      if (!result) root.error = root.runner.lastError
+    })
+    return result
+  }
+
+  // The owner's calendar beside an ask, when they let the AI see it. Read
+  // fresh for every turn, so a follow-up sees what was saved since; a turn
+  // that continues a chat replaces the one before it. A calendar that does
+  // not answer is named in the snapshot rather than holding the ask back.
+  function withCalendar(payload, then) {
+    var token = serial
+    var asked = calendarSnapshot(function(found) {
+      if (token !== root.serial) return
+      if (payload.parent) payload.calendarUpdate = found
+      else { payload.calendar = found.calendar; payload.calendarRefs = found.calendarRefs }
+      then(payload)
+    })
+    if (!asked) then(payload)
   }
 
   function deadlineStop() { deadline.stop() }

@@ -20,11 +20,21 @@ pub fn run(id: &str) -> Result<(), &'static str> {
         return run(job);
     }
     super::storage::check_id(id)?;
+    // The calendar tool is offered only to a turn that carries the owner's
+    // calendar; the rest of the time it does not exist.
+    let calendar = Store::open()?
+        .read_json(id, "context.json", jobs::INPUT_LIMIT)?
+        .is_some_and(|context| super::calendar::present(&context));
     serve(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
-        |arguments, _meta| {
-            let content = proposals::validate(arguments)?;
+        calendar,
+        |tool, arguments, _meta| {
+            let draft = if tool == DRAFT_TOOL {
+                Some(proposals::validate(arguments)?)
+            } else {
+                None
+            };
             let store = Store::open()?;
             let job = jobs::refresh(&store, id)?;
             if job["state"] != "running"
@@ -33,6 +43,15 @@ pub fn run(id: &str) -> Result<(), &'static str> {
             {
                 return Err("agent_proposal_inactive");
             }
+            let content = match draft {
+                Some(content) => content,
+                None => {
+                    let context = store
+                        .read_json(id, "context.json", jobs::INPUT_LIMIT)?
+                        .ok_or("agent_context_missing")?;
+                    super::calendar::propose(arguments, &context)?
+                }
+            };
             let mut proposals = store
                 .read_json(id, "proposals.json", proposals::MAX_BYTES)?
                 .unwrap_or_else(|| json!([]));
@@ -43,12 +62,12 @@ pub fn run(id: &str) -> Result<(), &'static str> {
             let proposal_id = format!("{id}-{}", list.len());
             let display = jobs::saved_display(&store, id)?;
             let after_turn = display["transcript"].as_array().map_or(0, Vec::len);
-            list.push(
-                json!({"id":proposal_id,"jobId":id,"accountId":job["accountId"],
-            "afterTurn":after_turn,
-            "draftKey":job["draftKey"],"messageId":job["messageId"],
-            "subject":content["subject"],"body":content["body"]}),
-            );
+            let mut record = json!({"id":proposal_id,"jobId":id,"accountId":job["accountId"],
+                "afterTurn":after_turn,"draftKey":job["draftKey"],"messageId":job["messageId"]});
+            for (key, value) in content.as_object().ok_or("agent_invalid_proposal")? {
+                record[key] = value.clone();
+            }
+            list.push(record);
             if serde_json::to_vec(&proposals)
                 .map_err(|_| "agent_invalid_proposal")?
                 .len()
@@ -62,10 +81,14 @@ pub fn run(id: &str) -> Result<(), &'static str> {
     )
 }
 
+const DRAFT_TOOL: &str = "propose_draft";
+const CALENDAR_TOOL: &str = "propose_calendar_change";
+
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut accept: impl FnMut(&Value, &Value) -> Result<String, &'static str>,
+    calendar: bool,
+    mut accept: impl FnMut(&str, &Value, &Value) -> Result<String, &'static str>,
 ) -> Result<(), &'static str> {
     let mut initialized = false;
     let mut processed = 0;
@@ -108,19 +131,36 @@ fn serve(
                     )
                 }
                 "ping" => Ok(json!({})),
-                "tools/list" if initialized => Ok(json!({"tools":[proposals::tool()]})),
+                "tools/list" if initialized => Ok(if calendar {
+                    json!({"tools":[proposals::tool(), super::calendar::tool()]})
+                } else {
+                    json!({"tools":[proposals::tool()]})
+                }),
                 "resources/list" if initialized => Ok(json!({"resources":[]})),
                 "resources/templates/list" if initialized => Ok(json!({"resourceTemplates":[]})),
-                "tools/call" if initialized && request["params"]["name"] == "propose_draft" => {
+                "tools/call" if initialized && request["params"]["name"] == DRAFT_TOOL => {
                     let args = &request["params"]["arguments"];
                     match proposals::validate(args)
-                        .and_then(|_| accept(args, &request["params"]["_meta"]))
+                        .and_then(|_| accept(DRAFT_TOOL, args, &request["params"]["_meta"]))
                     {
                         Ok(proposal) => Ok(
                             json!({"content":[{"type":"text","text":format!("Proposal {proposal} recorded for review. No mail was edited or sent.")}]}),
                         ),
                         Err(reason) => Ok(
                             json!({"isError":true,"content":[{"type":"text","text":format!("Proposal refused ({reason}). Check subject/body and whether this turn is still active.")}]}),
+                        ),
+                    }
+                }
+                "tools/call"
+                    if initialized && calendar && request["params"]["name"] == CALENDAR_TOOL =>
+                {
+                    let args = &request["params"]["arguments"];
+                    match accept(CALENDAR_TOOL, args, &request["params"]["_meta"]) {
+                        Ok(proposal) => Ok(
+                            json!({"content":[{"type":"text","text":format!("Calendar proposal {proposal} recorded for the owner to review. The calendar was not changed.")}]}),
+                        ),
+                        Err(reason) => Ok(
+                            json!({"isError":true,"content":[{"type":"text","text":format!("Calendar proposal refused ({reason}). Check the event and calendar refs, the times and the fields, and whether this turn is still active.")}]}),
                         ),
                     }
                 }
@@ -166,7 +206,7 @@ mod tests {
             + &request(4, "tools/call", json!({"name":"send_email","arguments":{}}));
         let mut effects = 0;
         let mut output = Vec::new();
-        serve(wire.as_bytes(), &mut output, |_, _| {
+        serve(wire.as_bytes(), &mut output, false, |_, _, _| {
             effects += 1;
             Ok("synthetic-1".into())
         })
@@ -193,7 +233,7 @@ mod tests {
             assert_eq!(frame.len(), size);
             let wire = initialize.clone() + &frame;
             let mut effects = 0;
-            let result = serve(wire.as_bytes(), Vec::new(), |_, _| {
+            let result = serve(wire.as_bytes(), Vec::new(), false, |_, _, _| {
                 effects += 1;
                 Ok("synthetic-1".into())
             });
@@ -206,6 +246,49 @@ mod tests {
             } else {
                 assert_eq!(result, Err("agent_mcp_limit"));
                 assert_eq!(effects, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_calendar_tool_exists_only_for_a_turn_that_carries_the_calendar() {
+        let request = |id, method, params| {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string() + "\n"
+        };
+        let wire = request(1, "initialize", json!({}))
+            + &request(2, "tools/list", json!({}))
+            + &request(
+                3,
+                "tools/call",
+                json!({"name":"propose_calendar_change","arguments":{"action":"delete","event":"e1"}}),
+            );
+        for calendar in [false, true] {
+            let mut tools = Vec::new();
+            let mut output = Vec::new();
+            serve(wire.as_bytes(), &mut output, calendar, |tool, _, _| {
+                tools.push(tool.to_owned());
+                Ok("synthetic-0".into())
+            })
+            .unwrap();
+            let responses: Vec<Value> = String::from_utf8(output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let listed: Vec<&str> = responses[1]["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            if calendar {
+                assert_eq!(listed, ["propose_draft", "propose_calendar_change"]);
+                assert_eq!(tools, ["propose_calendar_change"]);
+                assert!(responses[2]["result"]["isError"].is_null());
+            } else {
+                assert_eq!(listed, ["propose_draft"]);
+                assert!(tools.is_empty(), "no effect without the calendar");
+                assert!(responses[2].get("error").is_some());
             }
         }
     }

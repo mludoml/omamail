@@ -94,7 +94,12 @@ fn collect(store: &super::storage::Store, id: &str, history: bool) -> Result<Val
         // Traverse newest turns first, but reverse proposals within each turn
         // too: the final reversal must preserve tool invocation order.
         for (index, proposal) in list.iter().enumerate().rev() {
-            validate(&json!({"subject":proposal["subject"],"body":proposal["body"]}))?;
+            let calendar = proposal.get("type").is_some();
+            if calendar {
+                super::calendar::validate_stored(proposal).map_err(|_| "agent_invalid_proposal")?;
+            } else {
+                validate(&json!({"subject":proposal["subject"],"body":proposal["body"]}))?;
+            }
             if proposal["id"] != format!("{current}-{index}")
                 || proposal["jobId"] != current
                 || proposal["accountId"] != job["accountId"]
@@ -105,7 +110,7 @@ fn collect(store: &super::storage::Store, id: &str, history: bool) -> Result<Val
             }
             let mut item = proposal.clone();
             item["applicable"] = json!(job["resultReady"] == true);
-            if let Some(saved) = context.get("envelope") {
+            if let Some(saved) = context.get("envelope").filter(|_| !calendar) {
                 envelope(saved, &job["accountId"], &context["draftKey"])?;
                 item["envelope"] = saved.clone();
             }
